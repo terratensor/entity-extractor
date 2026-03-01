@@ -12,9 +12,10 @@ class ErrorResponse(BaseModel):
     error: dict
 
 class ExtractRequest(BaseModel):
-    text: str = Field(..., max_length=3500)
-    min_score: Optional[float] = Field(0.5, ge=0.0, le=1.0)
-
+    """Запрос на извлечение топонимов"""
+    text: str = Field(..., description="Текст для анализа")  # убрали max_length
+    min_score: Optional[float] = Field(0.5, description="Минимальный порог уверенности", ge=0.0, le=1.0)
+    
 class Toponym(BaseModel):
     word: str
     score: float

@@ -10,6 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.services.ner import ner_model
 from app.services.extractor import extract_toponyms
+from app.services.sliding_window import count_tokens, create_sliding_windows
+from app.services.extractor import extract_toponyms
 from app.models import (
     HealthResponse, 
     ErrorResponse, 
@@ -72,15 +74,20 @@ async def health_check():
 
 @app.post("/extract", response_model=ExtractResponse, tags=["extract"])
 async def extract(request: ExtractRequest):
-    """Извлечение топонимов из текста"""
-    logger.info(f"Получен запрос на извлечение, текст длиной {len(request.text)} символов")
+    """Извлечение топонимов из текста с автоматическим разбиением длинных текстов"""
+    logger.info(f"Получен запрос, текст длиной {len(request.text)} символов")
     
     import time
     start_time = time.time()
     
+    # Просто вызываем extract_toponyms, он сам разобьёт если нужно
     toponyms = extract_toponyms(request.text, request.min_score)
     
     proc_time = (time.time() - start_time) * 1000
+    
+    # Логируем статистику
+    token_count = count_tokens(request.text)
+    logger.info(f"Токенов: {token_count}, окон: {len(create_sliding_windows(request.text))}")
     
     return ExtractResponse(
         toponyms=toponyms,
