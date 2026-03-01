@@ -6,6 +6,9 @@ services:
     container_name: entity-extractor
     ports:
       - "8082:8080"
+    networks:
+      - library-net  # добавляем сеть прокси
+      - topo-network # оставляем свою сеть
     environment:
       - MODEL_NAME=${MODEL_NAME:-Davlan/xlm-roberta-large-ner-hrl}
       - LOG_LEVEL=${LOG_LEVEL:-info}
@@ -13,7 +16,7 @@ services:
       - HF_HOME=/home/appuser/.cache/huggingface
       - MAX_TOKENS=${MAX_TOKENS:-512}  # добавить!
       - BATCH_SIZE=${BATCH_SIZE:-32}
-      - OVERLAP_RATIO=${OVERLAP_RATIO:-0.5}
+      - OVERLAP_RATIO=${OVERLAP_RATIO:-0}
     volumes:      
       - ./hf_cache:/home/appuser/.cache/huggingface
       # Если нужен доступ к логам
@@ -26,10 +29,9 @@ services:
               count: 1
               capabilities: [gpu]
     restart: unless-stopped
-    networks:
-      - topo-network
 
 networks:
+  library-net:
+    external: true  # предполагаем, что сеть уже существует
   topo-network:
-    name: topo-network
     driver: bridge
