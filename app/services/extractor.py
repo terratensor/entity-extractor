@@ -91,6 +91,7 @@ def extract_entities_compact(text: str, min_score: float = 0.5, include_position
             
             for window_entities in batch_results:
                 for entity in window_entities:
+                    # print(f"Token: '{entity['word']}', Entity: {entity['entity']}, Score: {entity['score']:.3f}, Pos: {entity['start']}-{entity['end']}")
                     if entity['score'] >= min_score:
                         all_token_entities.append(entity)
         except Exception as e:

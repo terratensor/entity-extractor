@@ -3,9 +3,11 @@
 """
 
 from app.services.ner import ner_model
+from app.config import get_settings
 
-MAX_TOKENS = 512
-OVERLAP_RATIO = 0.5
+settings = get_settings()
+MAX_TOKENS = settings.max_tokens
+OVERLAP_RATIO = settings.overlap_ratio
 
 def count_tokens(text: str) -> int:
     """Подсчитывает количество токенов в тексте"""

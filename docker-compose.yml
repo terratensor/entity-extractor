@@ -10,8 +10,11 @@ services:
       - MODEL_NAME=${MODEL_NAME:-Davlan/xlm-roberta-large-ner-hrl}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - REQUEST_TIMEOUT=${REQUEST_TIMEOUT:-30}
-      - HF_HOME=/home/appuser/.cache/huggingface  # Важно!
-    volumes:
+      - HF_HOME=/home/appuser/.cache/huggingface
+      - MAX_TOKENS=${MAX_TOKENS:-512}  # добавить!
+      - BATCH_SIZE=${BATCH_SIZE:-32}
+      - OVERLAP_RATIO=${OVERLAP_RATIO:-0.5}
+    volumes:      
       - ./hf_cache:/home/appuser/.cache/huggingface
       # Если нужен доступ к логам
       - ./logs:/app/logs
