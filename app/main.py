@@ -9,15 +9,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.services.ner import ner_model
-from app.services.extractor import extract_toponyms
+from app.services.extractor import extract_all_entities
 from app.services.sliding_window import count_tokens, create_sliding_windows
-from app.services.extractor import extract_toponyms
 from app.models import (
     HealthResponse, 
     ErrorResponse, 
     ExtractRequest, 
-    ExtractResponse,
-    Toponym
+    ExtractResponse
 )
 
 # Настройка логирования
@@ -31,16 +29,16 @@ logger = logging.getLogger(__name__)
 # Создаём FastAPI приложение
 app = FastAPI(
     title="entity-extractor",
-    description="Сервис для извлечения топонимов из текста",
-    version="0.1.0",
+    description="Сервис для извлечения всех типов сущностей (LOC, PER, ORG, MISC) из текста",
+    version="0.2.0",
     docs_url="/docs",
     redoc_url="/redoc"
 )
 
-# CORS для доступа из Yii2
+# CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # В продакшене ограничить!
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -74,37 +72,31 @@ async def health_check():
 
 @app.post("/extract", response_model=ExtractResponse, tags=["extract"])
 async def extract(request: ExtractRequest):
-    """Извлечение топонимов из текста с автоматическим разбиением длинных текстов"""
-    logger.info(f"Получен запрос, текст длиной {len(request.text)} символов")
+    """Извлечение всех типов сущностей из текста"""
+    logger.info(f"📥 Получен запрос, текст длиной {len(request.text)} символов")
     
-    import time
-    start_time = time.time()
-    
-    # Просто вызываем extract_toponyms, он сам разобьёт если нужно
-    toponyms = extract_toponyms(request.text, request.min_score)
-    
-    proc_time = (time.time() - start_time) * 1000
+    # Вызываем новый экстрактор со всеми сущностями
+    result = extract_all_entities(request.text, request.min_score)
     
     # Логируем статистику
     token_count = count_tokens(request.text)
-    logger.info(f"Токенов: {token_count}, окон: {len(create_sliding_windows(request.text))}")
+    windows = create_sliding_windows(request.text)
+    logger.info(f"📊 Токенов: {token_count}, окон: {len(windows)}, время: {result.time_ms}ms")
+    logger.info(f"📊 Сущности: LOC={len(result.grouped['LOC'])}, PER={len(result.grouped['PER'])}, ORG={len(result.grouped['ORG'])}, MISC={len(result.grouped['MISC'])}")
     
-    return ExtractResponse(
-        toponyms=toponyms,
-        count=len(toponyms),
-        time_ms=round(proc_time, 2)
-    )
+    return result
 
 @app.get("/", tags=["root"])
 async def root():
     """Корневой эндпоинт"""
     return {
         "service": "entity-extractor",
-        "version": "0.1.0",
+        "version": "0.2.0",
+        "description": "Извлечение всех типов сущностей (LOC, PER, ORG, MISC)",
         "status": "running",
         "endpoints": {
             "health": "/health",
-            "extract": "/extract",
+            "extract": "/extract (POST)",
             "docs": "/docs"
         }
     }
@@ -112,19 +104,20 @@ async def root():
 @app.exception_handler(Exception)
 async def general_exception_handler(request: Request, exc: Exception):
     """Глобальный обработчик ошибок"""
-    logger.error(f"Unhandled error: {exc}", exc_info=True)
+    logger.error(f"❌ Unhandled error: {exc}", exc_info=True)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
             "error": {
                 "type": "internal_error",
-                "message": "Internal server error"
+                "message": str(exc)
             }
         }
     )
 
 if __name__ == "__main__":
     import uvicorn
+    logger.info(f"🚀 Запуск entity-extractor на {settings.host}:{settings.port}")
     uvicorn.run(
         "app.main:app",
         host=settings.host,

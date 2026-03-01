@@ -2,6 +2,7 @@ from .models import (
     HealthResponse,
     ErrorResponse,
     ExtractRequest,
-    Toponym,
+    Entity,
+    GroupedEntity,
     ExtractResponse
 )

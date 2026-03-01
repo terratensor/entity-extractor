@@ -1,19 +1,42 @@
+
 # entity-extractor
 
-Сервис для извлечения топонимов из текста на основе XLM-RoBERTa-large NER.
+Сервис для извлечения всех типов сущностей из текста:
+- **LOC** - топонимы (города, страны, реки)
+- **PER** - имена людей
+- **ORG** - организации
+- **MISC** - прочие сущности
 
-## Быстрый старт
+## API
 
-### Установка
+### `POST /extract`
 
-```bash
-# Клонировать репозиторий
-git clone <url>
-cd entity-extractor
+**Запрос:**
+```json
+{
+  "text": "Текст для анализа",
+  "min_score": 0.5
+}
+```
 
-# Создать виртуальное окружение
-python -m venv venv
-source venv/bin/activate
+**Ответ:**
+```json
+{
+  "entities": [...],  // все токены с метками
+  "grouped": {         // сгруппировано по типу
+    "LOC": [...],
+    "PER": [...],
+    "ORG": [...],
+    "MISC": [...]
+  },
+  "toponyms": [...],   // обратная совместимость
+  "count": 42,
+  "time_ms": 123.45
+}
+```
 
-# Установить зависимости
-pip install -r requirements.txt
+## Технологии
+- XLM-RoBERTa-large NER
+- FastAPI
+- PyTorch
+- Docker + GPU

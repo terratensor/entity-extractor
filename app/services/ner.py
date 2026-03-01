@@ -17,13 +17,16 @@ class NERModel:
         logger.info(f"Устройство: {'CUDA' if self.device >= 0 else 'CPU'}")
         
         try:
+            # ВАЖНО: aggregation_strategy=None для получения потокенных данных
             self.pipeline = pipeline(
                 "ner",
                 model=self.model_name,
+                tokenizer=self.model_name,
                 device=self.device,
-                aggregation_strategy="simple"
+                aggregation_strategy=None  # ← изменено с 'simple' на None
             )
             logger.info("✅ Модель успешно загружена")
+            logger.info("📊 Режим: потокенная разметка (aggregation_strategy=None)")
             
             if self.device >= 0 and torch.cuda.is_available():
                 logger.info(f"GPU: {torch.cuda.get_device_name(0)}")
