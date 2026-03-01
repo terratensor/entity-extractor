@@ -17,6 +17,7 @@ class ExtractRequest(BaseModel):
     """Запрос на извлечение сущностей"""
     text: str = Field(..., description="Текст для анализа")
     min_score: Optional[float] = Field(0.5, description="Минимальный порог уверенности", ge=0.0, le=1.0)
+    include_positions: Optional[bool] = Field(False, description="Добавлять позиции в ответ")
 
 class Entity(BaseModel):
     """Компактная сущность"""

@@ -8,7 +8,6 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-# Маппинг для группировки
 ENTITY_GROUP_MAP = {
     'B-LOC': 'LOC', 'I-LOC': 'LOC',
     'B-PER': 'PER', 'I-PER': 'PER',
@@ -16,35 +15,57 @@ ENTITY_GROUP_MAP = {
     'B-MISC': 'MISC', 'I-MISC': 'MISC'
 }
 
-def merge_token_entities(token_entities: List[Dict]) -> Dict[str, Any]:
+def merge_token_entities(token_entities: List[Dict], include_positions: bool = False) -> Dict[str, Any]:
     """
-    Объединяет токены одной сущности в целое слово
+    Объединяет токены одной сущности в целое слово с правильными пробелами
     """
     if not token_entities:
         return None
     
-    # Склеиваем слова (убираем символы подчёркивания)
-    full_text = ''.join([t['word'].replace('▁', '') for t in token_entities])
+    # Сортируем токены по позиции
+    sorted_tokens = sorted(token_entities, key=lambda x: x['start'])
     
-    # Берём минимальный score (консервативно)
-    confidence = min(t['score'] for t in token_entities)
+    # Собираем текст с пробелами
+    text_parts = []
+    last_end = None
     
-    # Определяем тип (берём из первого токена)
-    entity_type = ENTITY_GROUP_MAP.get(token_entities[0]['entity'], 'OTHER')
+    for token in sorted_tokens:
+        # Убираем символ подчёркивания в начале токена
+        word = token['word'].replace('▁', '')
+        
+        # Добавляем пробел, если это не первый токен и есть разрыв
+        if last_end is not None and token['start'] > last_end:
+            # Проверяем размер разрыва (если больше 1 символа - это слово)
+            if token['start'] - last_end >= 1:
+                text_parts.append(' ')
+        
+        text_parts.append(word)
+        last_end = token['end']
     
-    # Опционально: позиции для подсветки
-    positions = [{'start': t['start'], 'end': t['end']} for t in token_entities]
+    full_text = ''.join(text_parts)
     
-    return {
+    # Берём минимальный score
+    confidence = min(t['score'] for t in sorted_tokens)
+    
+    # Определяем тип
+    entity_type = ENTITY_GROUP_MAP.get(sorted_tokens[0]['entity'], 'OTHER')
+    
+    result = {
         'text': full_text,
         'type': entity_type,
-        'confidence': confidence,
-        'positions': positions
+        'confidence': confidence
     }
+    
+    # Опционально добавляем позиции
+    if include_positions:
+        result['positions'] = [{'start': t['start'], 'end': t['end']} for t in sorted_tokens]
+    
+    return result
 
-def extract_entities_compact(text: str, min_score: float = 0.5) -> ExtractResponse:
+def extract_entities_compact(text: str, min_score: float = 0.5, include_positions: bool = False) -> ExtractResponse:
     """
     Извлекает сущности и возвращает компактный ответ
+    include_positions: добавлять ли детальные позиции в ответ
     """
     import time
     start_time = time.time()
@@ -59,7 +80,7 @@ def extract_entities_compact(text: str, min_score: float = 0.5) -> ExtractRespon
     # Создаем окна
     windows = create_sliding_windows(text)
     
-    # Получаем потокенные сущности из всех окон
+    # Получаем потокенные сущности
     all_token_entities = []
     if windows:
         try:
@@ -110,14 +131,9 @@ def extract_entities_compact(text: str, min_score: float = 0.5) -> ExtractRespon
                     break
             
             # Объединяем токены в сущность
-            merged = merge_token_entities(entity_tokens)
+            merged = merge_token_entities(entity_tokens, include_positions)
             if merged and merged['type'] in grouped_entities:
-                grouped_entities[merged['type']].append(Entity(
-                    text=merged['text'],
-                    type=merged['type'],
-                    confidence=merged['confidence'],
-                    positions=merged['positions']
-                ))
+                grouped_entities[merged['type']].append(Entity(**merged))
             
             i = j
         else:

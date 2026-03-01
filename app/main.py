@@ -68,13 +68,16 @@ async def health_check():
 
 @app.post("/extract", response_model=ExtractResponse, tags=["extract"])
 async def extract(request: ExtractRequest):
-    """Извлечение сущностей из текста (компактный формат)"""
+    """Извлечение сущностей из текста"""
     logger.info(f"📥 Получен запрос, текст длиной {len(request.text)} символов")
     
-    # Компактное извлечение
-    result = extract_entities_compact(request.text, request.min_score)
+    # Передаём include_positions в экстрактор
+    result = extract_entities_compact(
+        request.text, 
+        request.min_score,
+        include_positions=request.include_positions
+    )
     
-    # Логируем статистику
     token_count = count_tokens(request.text)
     windows = create_sliding_windows(request.text)
     logger.info(f"📊 Токенов: {token_count}, окон: {len(windows)}, время: {result.time_ms}ms")
