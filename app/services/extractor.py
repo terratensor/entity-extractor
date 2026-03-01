@@ -1,7 +1,7 @@
 import logging
 from typing import List, Dict, Any, Optional
 from app.services.ner import ner_model
-from app.models import Entity, GroupedEntity, ExtractResponse
+from app.models import Entity, ExtractResponse
 from app.services.sliding_window import create_sliding_windows
 from app.config import get_settings
 
@@ -16,154 +16,124 @@ ENTITY_GROUP_MAP = {
     'B-MISC': 'MISC', 'I-MISC': 'MISC'
 }
 
-def extract_entities_from_windows_batch(windows_texts: List[str], min_score: float = 0.5) -> List[Entity]:
+def merge_token_entities(token_entities: List[Dict]) -> Dict[str, Any]:
     """
-    Извлекает все сущности из нескольких окон одним батчем
-    Возвращает потокенные сущности (каждый токен отдельно)
+    Объединяет токены одной сущности в целое слово
     """
-    try:
-        # Отправляем все окна одним батчем в модель
-        batch_results = ner_model.pipeline(
-            windows_texts, 
-            batch_size=min(len(windows_texts), settings.batch_size)
-        )
-        
-        all_entities = []
-        for window_idx, window_entities in enumerate(batch_results):
-            for entity in window_entities:
-                if entity['score'] < min_score:
-                    continue
-                
-                # Определяем группу сущности
-                entity_group = ENTITY_GROUP_MAP.get(entity['entity'], 'OTHER')
-                
-                # Создаём объект Entity
-                all_entities.append(Entity(
-                    word=entity['word'],
-                    score=float(entity['score']),
-                    entity=entity['entity'],
-                    entity_group=entity_group,
-                    start=entity['start'],
-                    end=entity['end'],
-                    index=entity['index']
-                ))
-        
-        return all_entities
-        
-    except Exception as e:
-        logger.error(f"Ошибка в батчевой обработке: {e}")
-        return []
-
-def group_entities_by_type(entities: List[Entity]) -> Dict[str, List[GroupedEntity]]:
-    """
-    Группирует сущности по типу и объединяет токены в слова
-    """
-    # Сортируем по позиции
-    sorted_entities = sorted(entities, key=lambda x: (x.start, x.end))
-    
-    grouped = {
-        'LOC': [],
-        'PER': [],
-        'ORG': [],
-        'MISC': []
-    }
-    
-    current_group = None
-    current_tokens = []
-    
-    for entity in sorted_entities:
-        entity_type = entity.entity_group
-        if entity_type not in grouped:
-            continue
-        
-        # Начало новой сущности (B-префикс или первая)
-        if entity.entity.startswith('B-') or not current_group:
-            # Сохраняем предыдущую, если есть
-            if current_group and current_tokens:
-                grouped[current_group].append(merge_tokens_to_entity(current_tokens))
-            
-            # Начинаем новую
-            current_group = entity_type
-            current_tokens = [entity]
-        
-        # Продолжение текущей сущности (I-префикс)
-        elif entity.entity.startswith('I-') and entity_type == current_group:
-            current_tokens.append(entity)
-        
-        # Другая сущность - сохраняем и начинаем новую
-        else:
-            if current_group and current_tokens:
-                grouped[current_group].append(merge_tokens_to_entity(current_tokens))
-            
-            current_group = entity_type
-            current_tokens = [entity]
-    
-    # Добавляем последнюю сущность
-    if current_group and current_tokens:
-        grouped[current_group].append(merge_tokens_to_entity(current_tokens))
-    
-    return grouped
-
-def merge_tokens_to_entity(tokens: List[Entity]) -> GroupedEntity:
-    """Объединяет токены в одну сущность"""
-    if not tokens:
+    if not token_entities:
         return None
     
-    # Склеиваем слова
-    full_word = ''.join([t.word for t in tokens])
+    # Склеиваем слова (убираем символы подчёркивания)
+    full_text = ''.join([t['word'].replace('▁', '') for t in token_entities])
     
-    # Берём минимальный score (или можно среднее)
-    min_score = min(t.score for t in tokens)
+    # Берём минимальный score (консервативно)
+    confidence = min(t['score'] for t in token_entities)
     
-    return GroupedEntity(
-        word=full_word,
-        score=min_score,
-        entity_group=tokens[0].entity_group,
-        start=tokens[0].start,
-        end=tokens[-1].end,
-        tokens=[t.dict() for t in tokens]
-    )
+    # Определяем тип (берём из первого токена)
+    entity_type = ENTITY_GROUP_MAP.get(token_entities[0]['entity'], 'OTHER')
+    
+    # Опционально: позиции для подсветки
+    positions = [{'start': t['start'], 'end': t['end']} for t in token_entities]
+    
+    return {
+        'text': full_text,
+        'type': entity_type,
+        'confidence': confidence,
+        'positions': positions
+    }
 
-def extract_all_entities(text: str, min_score: float = 0.5) -> ExtractResponse:
+def extract_entities_compact(text: str, min_score: float = 0.5) -> ExtractResponse:
     """
-    Извлекает все сущности из текста с разбиением на окна
+    Извлекает сущности и возвращает компактный ответ
     """
     import time
     start_time = time.time()
     
     if not text or not text.strip():
         return ExtractResponse(
-            entities=[],
-            grouped={'LOC': [], 'PER': [], 'ORG': [], 'MISC': []},
-            toponyms=[],
-            count=0,
+            entities={'LOC': [], 'PER': [], 'ORG': [], 'MISC': []},
+            total=0,
             time_ms=0
         )
     
     # Создаем окна
     windows = create_sliding_windows(text)
     
-    # Обрабатываем все окна одним батчем
+    # Получаем потокенные сущности из всех окон
+    all_token_entities = []
     if windows:
-        all_entities = extract_entities_from_windows_batch(windows, min_score)
-    else:
-        all_entities = []
+        try:
+            batch_results = ner_model.pipeline(
+                windows, 
+                batch_size=min(len(windows), settings.batch_size)
+            )
+            
+            for window_entities in batch_results:
+                for entity in window_entities:
+                    if entity['score'] >= min_score:
+                        all_token_entities.append(entity)
+        except Exception as e:
+            logger.error(f"Ошибка в батчевой обработке: {e}")
     
-    # Группируем по типу
-    grouped = group_entities_by_type(all_entities)
+    # Группируем токены в целые сущности
+    grouped_entities = {
+        'LOC': [],
+        'PER': [],
+        'ORG': [],
+        'MISC': []
+    }
     
-    # Для обратной совместимости - только топонимы
-    toponyms = [e.word for e in grouped.get('LOC', [])]
+    # Проходим по токенам и собираем сущности
+    i = 0
+    while i < len(all_token_entities):
+        current = all_token_entities[i]
+        
+        # Пропускаем не-сущности
+        if current['entity'] == 'O':
+            i += 1
+            continue
+        
+        # Начало новой сущности (B- или первая)
+        if current['entity'].startswith('B-') or i == 0:
+            # Собираем все токены этой сущности
+            entity_tokens = [current]
+            j = i + 1
+            
+            while j < len(all_token_entities):
+                next_token = all_token_entities[j]
+                # Продолжение сущности (I- того же типа)
+                if next_token['entity'].startswith('I-') and \
+                   ENTITY_GROUP_MAP.get(next_token['entity']) == ENTITY_GROUP_MAP.get(current['entity']):
+                    entity_tokens.append(next_token)
+                    j += 1
+                else:
+                    break
+            
+            # Объединяем токены в сущность
+            merged = merge_token_entities(entity_tokens)
+            if merged and merged['type'] in grouped_entities:
+                grouped_entities[merged['type']].append(Entity(
+                    text=merged['text'],
+                    type=merged['type'],
+                    confidence=merged['confidence'],
+                    positions=merged['positions']
+                ))
+            
+            i = j
+        else:
+            i += 1
+    
+    # Подсчитываем общее количество
+    total = sum(len(v) for v in grouped_entities.values())
     
     proc_time = (time.time() - start_time) * 1000
     
-    logger.info(f"Извлечено всего сущностей: {len(all_entities)} токенов, {len(toponyms)} топонимов")
-    logger.info(f"  LOC: {len(grouped['LOC'])}, PER: {len(grouped['PER'])}, ORG: {len(grouped['ORG'])}, MISC: {len(grouped['MISC'])}")
+    logger.info(f"✅ Найдено сущностей: LOC={len(grouped_entities['LOC'])}, "
+                f"PER={len(grouped_entities['PER'])}, ORG={len(grouped_entities['ORG'])}, "
+                f"MISC={len(grouped_entities['MISC'])}")
     
     return ExtractResponse(
-        entities=all_entities,
-        grouped=grouped,
-        toponyms=toponyms,
-        count=len(all_entities),
+        entities=grouped_entities,
+        total=total,
         time_ms=round(proc_time, 2)
     )

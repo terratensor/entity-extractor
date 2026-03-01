@@ -3,6 +3,5 @@ from .models import (
     ErrorResponse,
     ExtractRequest,
     Entity,
-    GroupedEntity,
     ExtractResponse
 )

@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.services.ner import ner_model
-from app.services.extractor import extract_all_entities
+from app.services.extractor import extract_entities_compact
 from app.services.sliding_window import count_tokens, create_sliding_windows
 from app.models import (
     HealthResponse, 
@@ -18,7 +18,6 @@ from app.models import (
     ExtractResponse
 )
 
-# Настройка логирования
 settings = get_settings()
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper()),
@@ -26,16 +25,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Создаём FastAPI приложение
 app = FastAPI(
     title="entity-extractor",
-    description="Сервис для извлечения всех типов сущностей (LOC, PER, ORG, MISC) из текста",
-    version="0.2.0",
+    description="Компактный сервис для извлечения сущностей (LOC, PER, ORG, MISC)",
+    version="0.3.0",
     docs_url="/docs",
     redoc_url="/redoc"
 )
 
-# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -46,7 +43,6 @@ app.add_middleware(
 
 @app.get("/health", response_model=HealthResponse, tags=["health"])
 async def health_check():
-    """Проверка состояния сервиса"""
     if not ner_model.is_ready():
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -72,27 +68,25 @@ async def health_check():
 
 @app.post("/extract", response_model=ExtractResponse, tags=["extract"])
 async def extract(request: ExtractRequest):
-    """Извлечение всех типов сущностей из текста"""
+    """Извлечение сущностей из текста (компактный формат)"""
     logger.info(f"📥 Получен запрос, текст длиной {len(request.text)} символов")
     
-    # Вызываем новый экстрактор со всеми сущностями
-    result = extract_all_entities(request.text, request.min_score)
+    # Компактное извлечение
+    result = extract_entities_compact(request.text, request.min_score)
     
     # Логируем статистику
     token_count = count_tokens(request.text)
     windows = create_sliding_windows(request.text)
     logger.info(f"📊 Токенов: {token_count}, окон: {len(windows)}, время: {result.time_ms}ms")
-    logger.info(f"📊 Сущности: LOC={len(result.grouped['LOC'])}, PER={len(result.grouped['PER'])}, ORG={len(result.grouped['ORG'])}, MISC={len(result.grouped['MISC'])}")
     
     return result
 
 @app.get("/", tags=["root"])
 async def root():
-    """Корневой эндпоинт"""
     return {
         "service": "entity-extractor",
-        "version": "0.2.0",
-        "description": "Извлечение всех типов сущностей (LOC, PER, ORG, MISC)",
+        "version": "0.3.0",
+        "description": "Компактное извлечение сущностей",
         "status": "running",
         "endpoints": {
             "health": "/health",
@@ -103,7 +97,6 @@ async def root():
 
 @app.exception_handler(Exception)
 async def general_exception_handler(request: Request, exc: Exception):
-    """Глобальный обработчик ошибок"""
     logger.error(f"❌ Unhandled error: {exc}", exc_info=True)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

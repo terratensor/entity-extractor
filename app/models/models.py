@@ -19,40 +19,21 @@ class ExtractRequest(BaseModel):
     min_score: Optional[float] = Field(0.5, description="Минимальный порог уверенности", ge=0.0, le=1.0)
 
 class Entity(BaseModel):
-    """Сущность от модели (потокенная)"""
-    word: str
-    score: float
-    entity: str  # 'B-LOC', 'I-LOC', 'B-PER', etc.
-    entity_group: Optional[str] = None  # 'LOC', 'PER', 'ORG', 'MISC' (для совместимости)
-    start: int
-    end: int
-    index: Optional[int] = None
-
-class GroupedEntity(BaseModel):
-    """Сгруппированная сущность (целое слово)"""
-    word: str
-    score: float
-    entity_group: str  # 'LOC', 'PER', 'ORG', 'MISC'
-    start: int
-    end: int
-    tokens: List[Dict[str, Any]] = []  # исходные токены для отладки
+    """Компактная сущность"""
+    text: str  # полное слово (уже склеенное)
+    type: str  # LOC, PER, ORG, MISC
+    confidence: float  # уверенность
+    positions: Optional[List[Dict[str, int]]] = None  # опционально: позиции в тексте
 
 class ExtractResponse(BaseModel):
-    """Ответ со всеми сущностями"""
-    # Полный список всех сущностей (потокенно)
-    entities: List[Entity]
-    
-    # Сгруппированные по типу для удобства
-    grouped: Dict[str, List[GroupedEntity]] = {
+    """Компактный ответ с сущностями"""
+    # Сущности, сгруппированные по типу
+    entities: Dict[str, List[Entity]] = {
         'LOC': [],  # топонимы
         'PER': [],  # люди
         'ORG': [],  # организации
         'MISC': []  # прочее
     }
-    
-    # Для обратной совместимости (только топонимы)
-    toponyms: List[str] = []
-    
     # Статистика
-    count: int
+    total: int
     time_ms: float
