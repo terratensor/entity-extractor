@@ -1,0 +1,3 @@
+# Не игнорируем venv
+!venv/
+hf_cache

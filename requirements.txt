@@ -1,8 +1,0 @@
-sentencepiece
-protobuf
-fastapi==0.134.0
-uvicorn[standard]==0.41.0
-torch==2.10.0
-transformers==5.2.0
-pydantic==2.12.5
-python-dotenv==1.2.1

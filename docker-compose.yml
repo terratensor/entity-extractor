@@ -1,0 +1,32 @@
+services:
+  topo-ner:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: topo-ner
+    ports:
+      - "8082:8080"
+    environment:
+      - MODEL_NAME=${MODEL_NAME:-Davlan/xlm-roberta-large-ner-hrl}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - REQUEST_TIMEOUT=${REQUEST_TIMEOUT:-30}
+      - HF_HOME=/home/appuser/.cache/huggingface  # Важно!
+    volumes:
+      - ./hf_cache:/home/appuser/.cache/huggingface
+      # Если нужен доступ к логам
+      - ./logs:/app/logs
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+    networks:
+      - topo-network
+
+networks:
+  topo-network:
+    name: topo-network
+    driver: bridge
