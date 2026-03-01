@@ -1,4 +1,4 @@
-# topo-ner
+# entity-extractor
 
 Сервис для извлечения топонимов из текста на основе XLM-RoBERTa-large NER.
 
@@ -9,7 +9,7 @@
 ```bash
 # Клонировать репозиторий
 git clone <url>
-cd topo-ner
+cd entity-extractor
 
 # Создать виртуальное окружение
 python -m venv venv

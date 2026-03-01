@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 # Создаём FastAPI приложение
 app = FastAPI(
-    title="topo-ner",
+    title="entity-extractor",
     description="Сервис для извлечения топонимов из текста",
     version="0.1.0",
     docs_url="/docs",
@@ -99,7 +99,7 @@ async def extract(request: ExtractRequest):
 async def root():
     """Корневой эндпоинт"""
     return {
-        "service": "topo-ner",
+        "service": "entity-extractor",
         "version": "0.1.0",
         "status": "running",
         "endpoints": {

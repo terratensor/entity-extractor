@@ -1,9 +1,9 @@
 services:
-  topo-ner:
+  entity-extractor:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    container_name: topo-ner
+    container_name: entity-extractor
     ports:
       - "8082:8080"
     environment:
