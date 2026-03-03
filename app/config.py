@@ -6,11 +6,12 @@ class Settings(BaseSettings):
     
     # Модель
     model_name: str = "Davlan/xlm-roberta-large-ner-hrl"
-
+    
     # Параметры обработки
-    batch_size: int = 32  # <- сколько окон обрабатывать за раз
+    batch_size: int = 8  # размер батча для pipeline (optimized)
+    document_batch_size: int = 32  # сколько документов обрабатывать за раз
     max_tokens: int = 512
-    overlap_ratio: float = 0.5
+    overlap_ratio: float = 0.0  # без перекрытия для NER
     
     # Сервер
     host: str = "0.0.0.0"
