@@ -467,6 +467,44 @@ class MultiGPUProcessor:
         return stats
 
 
+class CheckpointManager:
+    """Управление чекпоинтами для возобновления обработки"""
+    
+    def __init__(self, checkpoint_file=CHECKPOINT_FILE):
+        self.checkpoint_file = checkpoint_file
+    
+    def save(self, last_id: int, processed: int, stats: Dict):
+        """Сохраняет чекпоинт"""
+        checkpoint = {
+            'last_id': last_id,
+            'processed': processed,
+            'stats': stats,
+            'timestamp': datetime.now().isoformat()
+        }
+        with open(self.checkpoint_file, 'w', encoding='utf-8') as f:
+            json.dump(checkpoint, f, ensure_ascii=False, indent=2)
+        logger.info(f"💾 Чекпоинт сохранён: ID > {last_id}, обработано {processed}")
+    
+    def load(self) -> Optional[Dict]:
+        """Загружает последний чекпоинт"""
+        if not os.path.exists(self.checkpoint_file):
+            return None
+        try:
+            with open(self.checkpoint_file, 'r', encoding='utf-8') as f:
+                checkpoint = json.load(f)
+            logger.info(f"📂 Загружен чекпоинт: ID > {checkpoint['last_id']}, "
+                       f"обработано {checkpoint['processed']} от {checkpoint['timestamp']}")
+            return checkpoint
+        except Exception as e:
+            logger.error(f"❌ Ошибка загрузки чекпоинта: {e}")
+            return None
+    
+    def clear(self):
+        """Удаляет чекпоинт после успешного завершения"""
+        if os.path.exists(self.checkpoint_file):
+            os.remove(self.checkpoint_file)
+            logger.info("🧹 Чекпоинт удалён")
+
 # Упрощённая версия для быстрого старта
 def main():
     parser = argparse.ArgumentParser(description='Мульти-GPU пакетная обработка v3')
@@ -474,6 +512,9 @@ def main():
     parser.add_argument('--gpu-ids', type=str, default='0,1', help='ID GPU через запятую')
     parser.add_argument('--format', choices=['json', 'parquet'], default='parquet', 
                        help='Формат сохранения результатов')
+    parser.add_argument('--resume', action='store_true', help='Возобновить с последнего чекпоинта')
+    parser.add_argument('--min-score', type=float, default=0.5, help='Минимальный порог уверенности')
+    parser.add_argument('--include-positions', action='store_true', help='Сохранять позиции в тексте')
     args = parser.parse_args()
     
     gpu_ids = [int(x) for x in args.gpu_ids.split(',')]
@@ -484,24 +525,54 @@ def main():
     logger.info(f"GPU IDs: {gpu_ids}")
     logger.info(f"Лимит: {args.limit} документов")
     logger.info(f"Формат: {args.format}")
+    logger.info(f"Resume: {args.resume}")
+    logger.info(f"Min score: {args.min_score}")
+    logger.info(f"Include positions: {args.include_positions}")
     
     # Инициализация
     reader = ManticoreReader()
-    processor = MultiGPUProcessor(gpu_ids=gpu_ids)
+    processor = MultiGPUProcessor(
+        gpu_ids=gpu_ids,
+        min_score=args.min_score,
+        include_positions=args.include_positions
+    )
+    checkpoint = CheckpointManager()
+    
+    # Общее количество документов
+    total_docs = reader.get_total_count()
+    logger.info(f"📊 Всего документов в БД: {total_docs:,}")
+    
+    # Определяем начальную позицию
+    start_id = 0
+    initial_processed = 0
+    
+    if args.resume:
+        cp = checkpoint.load()
+        if cp:
+            start_id = cp['last_id']
+            initial_processed = cp['processed']
+            # Восстанавливаем статистику
+            if 'stats' in cp:
+                processor.stats = cp['stats']
+                processor.stats['start_time'] = time.time()
+            logger.info(f"🔄 Возобновление с ID > {start_id} (обработано ранее: {initial_processed})")
     
     # Обработка
-    processed = 0
+    processed = initial_processed
     start_time = time.time()
     batch_counter = 0
-    all_results = []  # для накопления перед сохранением
+    all_results = []
     
-    with tqdm(total=args.limit, desc="Обработка") as pbar:
-        for batch in reader.scan_by_id():
-            if processed >= args.limit:
+    # Определяем целевое количество документов
+    target = args.limit if args.limit else total_docs
+    
+    with tqdm(total=target, initial=processed, desc="Обработка") as pbar:
+        for batch in reader.scan_by_id(start_id=start_id):
+            if processed >= target:
                 break
             
             # Берём только до лимита
-            need = args.limit - processed
+            need = target - processed
             batch = batch[:need]
             
             # Преобразуем в формат для процессора
@@ -511,11 +582,15 @@ def main():
             results = processor.process_batch_parallel(docs)
             all_results.extend(results)
             
-            # Сохраняем каждые 100 документов (или можно по батчам)
+            # Сохраняем каждые 100 документов
             if len(all_results) >= 100:
                 save_results_batch(all_results, batch_counter, format=args.format)
                 all_results = []
                 batch_counter += 1
+                
+                # Сохраняем чекпоинт
+                last_id = batch[-1]['id']
+                checkpoint.save(last_id, processor.stats['processed'], processor.stats)
             
             processed += len(batch)
             pbar.update(len(batch))
@@ -530,18 +605,27 @@ def main():
     
     # Финальная статистика
     stats = processor.get_stats()
-    total_docs = reader.get_total_count()
     stats_file = save_final_stats(stats, total_docs)
     
     logger.info("=" * 60)
     logger.info("📊 ИТОГОВАЯ СТАТИСТИКА v3")
     logger.info("=" * 60)
-    logger.info(f"Обработано документов: {stats['processed']}")
-    logger.info(f"Всего сущностей: {stats['entities_found']}")
+    logger.info(f"Обработано документов: {stats['processed']:,}")
+    logger.info(f"Всего токенов: {stats['total_tokens']:,}")
+    logger.info(f"Всего сущностей: {stats['entities_found']:,}")
+    logger.info(f"  LOC: {stats['entities_by_type']['LOC']:,}")
+    logger.info(f"  PER: {stats['entities_by_type']['PER']:,}")
+    logger.info(f"  ORG: {stats['entities_by_type']['ORG']:,}")
+    logger.info(f"  MISC: {stats['entities_by_type']['MISC']:,}")
     logger.info(f"Скорость: {stats['docs_per_second']:.2f} док/сек")
     logger.info(f"Общее время: {stats['elapsed_time']:.2f} сек")
     logger.info(f"📁 Результаты сохранены в {RESULTS_DIR}/")
     logger.info(f"📊 Статистика: {stats_file}")
+    
+    # Очищаем чекпоинт если обработаны все документы
+    if stats['processed'] >= target:
+        checkpoint.clear()
+        logger.info("✅ Пакетная обработка v3 полностью завершена")
     
     processor.stop()
     reader.close()

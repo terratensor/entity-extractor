@@ -208,3 +208,132 @@ curl -X POST http://localhost:1122/extract \
 - **Сортировка по уверенности**: наиболее достоверные сущности сверху
 - **Debouncing**: не отправлять запрос на каждое нажатие клавиши
 - **Индикация загрузки**: учитывать время ответа (обычно 20-200ms)
+
+
+# entity-extractor
+
+Сервис для извлечения именованных сущностей (LOC, PER, ORG, MISC) из текста.
+
+## Быстрый старт
+
+### Установка
+
+```bash
+# Клонировать репозиторий
+git clone <url>
+cd entity-extractor
+
+# Создать виртуальное окружение (или использовать существующее)
+python -m venv venv
+source venv/bin/activate
+
+# Установить зависимости
+pip install -r requirements/base.txt
+```
+
+### Запуск HTTP сервиса
+
+```bash
+# Локально
+python -m app.main
+
+# В Docker с GPU
+docker-compose up -d
+```
+
+## 🚀 Пакетная обработка (три версии)
+
+### Версия 1 (базовая) - 13.5 док/сек
+```bash
+# Тест на 1000 документов
+python -m app.batch_processor --limit 1000
+
+# Полная обработка
+python -m app.batch_processor
+
+# С возобновлением после остановки
+python -m app.batch_processor --resume
+```
+Результаты: `batch_results/` (JSON/Parquet)
+
+### Версия 2 (оптимизированная) - 25.7 док/сек
+```bash
+# Тест на 1000 документов
+python -m app.batch_processor_v2 --limit 1000
+
+# С изменением размера батча
+python -m app.batch_processor_v2 --limit 1000 --doc-batch 32
+
+# Полная обработка в Parquet
+python -m app.batch_processor_v2 --format parquet
+
+# С сохранением позиций для подсветки в UI
+python -m app.batch_processor_v2 --include-positions
+```
+Результаты: `batch_results_v2/`
+
+### Версия 3 (мульти-GPU) - 70+ док/сек ⚡
+```bash
+# Использовать оба GPU (RTX 5060 Ti + RTX 3060)
+python -m app.batch_processor_v3 --limit 1000 --gpu-ids 0,1
+
+# Только GPU 0
+python -m app.batch_processor_v3 --limit 1000 --gpu-ids 0
+
+# Только GPU 1
+python -m app.batch_processor_v3 --limit 1000 --gpu-ids 1
+
+# Полная обработка на двух GPU
+python -m app.batch_processor_v3 --format parquet --gpu-ids 0,1
+
+# С возобновлением
+python -m app.batch_processor_v3 --resume --gpu-ids 0,1
+```
+Результаты: `batch_results_v3/`
+
+## 📊 Сравнение версий
+
+| Версия | Док/сек | Время на 38M | Особенности |
+|--------|---------|--------------|-------------|
+| v1 | 13.5 | 32.5 дня | Базовая, стабильная |
+| v2 | 25.7 | 17.1 дня | Оптимизированный batch |
+| **v3** | **70.0** | **6.3 дня** | **Два GPU, максимальная скорость** |
+
+## 📁 Форматы результатов
+
+### JSON
+```json
+{
+  "doc_id": 12345,
+  "total": 42,
+  "entities": {
+    "LOC": [{"text": "Москва", "confidence": 0.999, "type": "LOC"}],
+    "PER": [{"text": "Иван Петров", "confidence": 0.995, "type": "PER"}],
+    "ORG": [{"text": "ООН", "confidence": 0.998, "type": "ORG"}],
+    "MISC": []
+  }
+}
+```
+
+### Parquet (рекомендуется)
+Плоская структура для аналитики:
+- `doc_id`, `entity_type`, `entity_text`, `confidence`
+
+## 🔧 Параметры командной строки
+
+Общие для всех версий:
+- `--limit N` - обработать только N документов (для теста)
+- `--format [json|parquet]` - формат сохранения
+- `--min-score 0.5` - порог уверенности
+- `--include-positions` - сохранять позиции в тексте
+
+Специфичные:
+- v2: `--doc-batch 32` - размер батча документов
+- v3: `--gpu-ids 0,1` - какие GPU использовать
+
+## 💡 Советы
+
+1. **Для тестирования** используйте `--limit 1000`
+2. **Для production** запускайте v3 с `--format parquet`
+3. **Чекпоинты** позволяют возобновить обработку после остановки
+4. **Мониторинг** смотрите логи в `batch_processor_v3.log`
