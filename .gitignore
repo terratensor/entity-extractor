@@ -44,5 +44,5 @@ logs/
 *.log
 
 batch_results/
-batch_results2/
+batch_results_v2/
 batch_checkpoint.json
