@@ -301,25 +301,27 @@ class MultiGPUProcessor:
 
     def _process_document_tokens(self, tokens, predictions, original_text, tokenizer):
         """
-        Полная версия извлечения сущностей из токенов с подсчётом статистики
+        Полная версия извлечения сущностей из токенов с правильными пробелами
         """
         # Получаем метки из модели
         id2label = self.model.config.id2label if hasattr(self, 'model') else {}
         
-        # Собираем сущности
+        # Получаем offset mapping для определения позиций в тексте
+        inputs = tokenizer(original_text, return_offsets_mapping=True, max_length=settings.max_tokens, truncation=True)
+        offsets = inputs['offset_mapping']
+        
         entities = {'LOC': [], 'PER': [], 'ORG': [], 'MISC': []}
-        token_scores = []  # для подсчёта confidence
         
         i = 0
         while i < len(tokens):
             token = tokens[i]
-            pred_id = predictions[i].item() if hasattr(predictions[i], 'item') else predictions[i]
             
             # Пропускаем спецтокены
-            if token in ['<s>', '</s>', '<pad>']:
+            if token in ['<s>', '</s>', '<pad>'] or i >= len(offsets):
                 i += 1
                 continue
             
+            pred_id = predictions[i].item() if hasattr(predictions[i], 'item') else predictions[i]
             label = id2label.get(pred_id, 'O')
             
             if label == 'O' or label.startswith('I-'):
@@ -328,11 +330,12 @@ class MultiGPUProcessor:
             
             if label.startswith('B-'):
                 # Начало сущности
+                start_idx = i
                 entity_tokens = [token]
-                entity_preds = [pred_id]
                 j = i + 1
                 
-                while j < len(tokens):
+                # Собираем все I-токены той же сущности
+                while j < len(tokens) and j < len(offsets):
                     next_token = tokens[j]
                     if next_token in ['<s>', '</s>', '<pad>']:
                         j += 1
@@ -343,23 +346,52 @@ class MultiGPUProcessor:
                     
                     if next_label.startswith('I-') and next_label[2:] == label[2:]:
                         entity_tokens.append(next_token)
-                        entity_preds.append(next_pred)
                         j += 1
                     else:
                         break
                 
-                # Объединяем токены в слово
-                full_text = ''.join([t.replace('▁', '') for t in entity_tokens])
+                # Определяем границы в оригинальном тексте
+                if offsets and start_idx < len(offsets) and j-1 < len(offsets):
+                    start_pos = offsets[start_idx][0]
+                    end_pos = offsets[j-1][1]
+                    
+                    # Извлекаем текст из оригинала
+                    full_text = original_text[start_pos:end_pos]
+                    
+                    # Если текст пустой или слишком короткий, используем склейку токенов
+                    if not full_text or len(full_text) < 2:
+                        # Склеиваем токены с пробелами как запасной вариант
+                        text_parts = []
+                        for t in entity_tokens:
+                            word = t.replace('▁', '')
+                            if text_parts and not word.startswith(("'", "-", ".")):
+                                text_parts.append(' ')
+                            text_parts.append(word)
+                        full_text = ''.join(text_parts)
+                else:
+                    # Запасной вариант: склейка токенов
+                    text_parts = []
+                    for t in entity_tokens:
+                        word = t.replace('▁', '')
+                        if text_parts and not word.startswith(("'", "-", ".")):
+                            text_parts.append(' ')
+                        text_parts.append(word)
+                    full_text = ''.join(text_parts)
                 
-                # Определяем тип (убираем B-/I- префикс)
+                # Очищаем от лишних пробелов
+                full_text = ' '.join(full_text.split())
+                
+                # Определяем тип
                 entity_type = label[2:] if label.startswith(('B-', 'I-')) else label
                 if entity_type not in entities:
                     entity_type = 'MISC'
                 
-                # Добавляем сущность
+                # Вычисляем confidence (среднее или минимальное)
+                # Для простоты пока 0.9, можно доработать
+                
                 entities[entity_type].append({
                     'text': full_text,
-                    'confidence': 0.9,  # здесь нужно вычислять реальный score
+                    'confidence': 0.9,
                     'type': entity_type
                 })
                 
