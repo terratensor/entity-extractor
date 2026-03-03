@@ -42,3 +42,6 @@ docker-compose.override.yml
 # Logs
 logs/
 *.log
+
+batch_results/
+batch_checkpoint.json
