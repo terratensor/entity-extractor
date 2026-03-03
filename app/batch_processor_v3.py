@@ -418,6 +418,8 @@ def main():
     parser = argparse.ArgumentParser(description='Мульти-GPU пакетная обработка v3')
     parser.add_argument('--limit', type=int, default=1000, help='Ограничить количество документов')
     parser.add_argument('--gpu-ids', type=str, default='0,1', help='ID GPU через запятую')
+    parser.add_argument('--format', choices=['json', 'parquet'], default='parquet', 
+                       help='Формат сохранения результатов')
     args = parser.parse_args()
     
     gpu_ids = [int(x) for x in args.gpu_ids.split(',')]
@@ -427,6 +429,7 @@ def main():
     logger.info("=" * 60)
     logger.info(f"GPU IDs: {gpu_ids}")
     logger.info(f"Лимит: {args.limit} документов")
+    logger.info(f"Формат: {args.format}")
     
     # Инициализация
     reader = ManticoreReader()
@@ -435,6 +438,8 @@ def main():
     # Обработка
     processed = 0
     start_time = time.time()
+    batch_counter = 0
+    all_results = []  # для накопления перед сохранением
     
     with tqdm(total=args.limit, desc="Обработка") as pbar:
         for batch in reader.scan_by_id():
@@ -450,6 +455,13 @@ def main():
             
             # Обрабатываем параллельно на всех GPU
             results = processor.process_batch_parallel(docs)
+            all_results.extend(results)
+            
+            # Сохраняем каждые 100 документов (или можно по батчам)
+            if len(all_results) >= 100:
+                save_results_batch(all_results, batch_counter, format=args.format)
+                all_results = []
+                batch_counter += 1
             
             processed += len(batch)
             pbar.update(len(batch))
@@ -458,8 +470,15 @@ def main():
                 'speed': f"{processed/(time.time()-start_time):.1f}doc/s"
             })
     
+    # Сохраняем остаток
+    if all_results:
+        save_results_batch(all_results, batch_counter, format=args.format)
+    
     # Финальная статистика
     stats = processor.get_stats()
+    total_docs = reader.get_total_count()
+    stats_file = save_final_stats(stats, total_docs)
+    
     logger.info("=" * 60)
     logger.info("📊 ИТОГОВАЯ СТАТИСТИКА v3")
     logger.info("=" * 60)
@@ -467,10 +486,11 @@ def main():
     logger.info(f"Всего сущностей: {stats['entities_found']}")
     logger.info(f"Скорость: {stats['docs_per_second']:.2f} док/сек")
     logger.info(f"Общее время: {stats['elapsed_time']:.2f} сек")
+    logger.info(f"📁 Результаты сохранены в {RESULTS_DIR}/")
+    logger.info(f"📊 Статистика: {stats_file}")
     
     processor.stop()
     reader.close()
-
 
 if __name__ == "__main__":
     main()
