@@ -254,6 +254,7 @@ class MultiGPUProcessor:
                 break
             
             doc_ids, texts = task
+            worker_stats = {'LOC': 0, 'PER': 0, 'ORG': 0, 'MISC': 0}
             
             try:
                 inputs = tokenizer(
@@ -278,7 +279,12 @@ class MultiGPUProcessor:
                         doc_tokens, doc_preds, text, tokenizer
                     )
                     
-                    total = sum(len(v) for v in entities.values())
+                    # Подсчитываем статистику для этого документа
+                    total = 0
+                    for etype, e_list in entities.items():
+                        count = len(e_list)
+                        total += count
+                        worker_stats[etype] += count
                     
                     results.append({
                         'doc_id': doc_id,
@@ -286,22 +292,23 @@ class MultiGPUProcessor:
                         'total': total
                     })
                 
-                self.result_queue.put(results)
+                # Отправляем результаты и статистику
+                self.result_queue.put((results, worker_stats))
                 
             except Exception as e:
                 logger.error(f"Ошибка в рабочем потоке GPU {gpu_id}: {e}")
-                self.result_queue.put([])
+                self.result_queue.put(([], worker_stats))
 
     def _process_document_tokens(self, tokens, predictions, original_text, tokenizer):
         """
-        Полная версия извлечения сущностей из токенов
-        (адаптировано из OptimizedBatchProcessor)
+        Полная версия извлечения сущностей из токенов с подсчётом статистики
         """
         # Получаем метки из модели
         id2label = self.model.config.id2label if hasattr(self, 'model') else {}
         
         # Собираем сущности
         entities = {'LOC': [], 'PER': [], 'ORG': [], 'MISC': []}
+        token_scores = []  # для подсчёта confidence
         
         i = 0
         while i < len(tokens):
@@ -344,9 +351,12 @@ class MultiGPUProcessor:
                 # Объединяем токены в слово
                 full_text = ''.join([t.replace('▁', '') for t in entity_tokens])
                 
-                # Определяем тип
-                entity_type = self.ENTITY_GROUP_MAP.get(label, 'MISC')
+                # Определяем тип (убираем B-/I- префикс)
+                entity_type = label[2:] if label.startswith(('B-', 'I-')) else label
+                if entity_type not in entities:
+                    entity_type = 'MISC'
                 
+                # Добавляем сущность
                 entities[entity_type].append({
                     'text': full_text,
                     'confidence': 0.9,  # здесь нужно вычислять реальный score
@@ -366,12 +376,13 @@ class MultiGPUProcessor:
         if not documents:
             return []
         
+        # В начале функции, перед разбиением на чанки
+        total_tokens = sum(count_tokens(doc['text']) for doc in documents)
+
         # Разбиваем документы на чанки по числу GPU
-        chunk_size = len(documents) // self.num_workers
-        if chunk_size == 0:
-            chunk_size = 1
-        
+        chunk_size = max(1, len(documents) // self.num_workers)
         chunks = []
+        
         for i in range(0, len(documents), chunk_size):
             chunk = documents[i:i+chunk_size]
             doc_ids = [d['id'] for d in chunk]
@@ -382,17 +393,28 @@ class MultiGPUProcessor:
         for chunk in chunks:
             self.task_queue.put(chunk)
         
-        # Собираем результаты
+        # Собираем результаты и статистику
         all_results = []
-        for _ in range(len(chunks)):
-            results = self.result_queue.get()
-            all_results.extend(results)
+        batch_stats = {'LOC': 0, 'PER': 0, 'ORG': 0, 'MISC': 0}
         
-        # Обновляем статистику
+        for _ in range(len(chunks)):
+            results, worker_stats = self.result_queue.get()
+            all_results.extend(results)
+            
+            # Собираем статистику со всех воркеров
+            for etype in batch_stats:
+                batch_stats[etype] += worker_stats.get(etype, 0)
+        
+        # Обновляем общую статистику
         with self.stats_lock:
+            self.stats['total_tokens'] += total_tokens
             self.stats['processed'] += len(documents)
-            for r in all_results:
-                self.stats['entities_found'] += r['total']
+            total_entities = sum(len(r['entities'][etype]) for r in all_results for etype in r['entities'])
+            self.stats['entities_found'] += total_entities
+            
+            # Обновляем статистику по типам
+            for etype, count in batch_stats.items():
+                self.stats['entities_by_type'][etype] += count
         
         return all_results
     
