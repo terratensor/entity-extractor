@@ -508,7 +508,7 @@ class CheckpointManager:
 # Упрощённая версия для быстрого старта
 def main():
     parser = argparse.ArgumentParser(description='Мульти-GPU пакетная обработка v3')
-    parser.add_argument('--limit', type=int, default=1000, help='Ограничить количество документов')
+    parser.add_argument('--limit', type=int, help='Ограничить количество документов (если не указан - все)')
     parser.add_argument('--gpu-ids', type=str, default='0,1', help='ID GPU через запятую')
     parser.add_argument('--format', choices=['json', 'parquet'], default='parquet', 
                        help='Формат сохранения результатов')
@@ -523,7 +523,7 @@ def main():
     logger.info("🚀 ЗАПУСК МУЛЬТИ-GPU ОБРАБОТКИ v3")
     logger.info("=" * 60)
     logger.info(f"GPU IDs: {gpu_ids}")
-    logger.info(f"Лимит: {args.limit} документов")
+    logger.info(f"Лимит: {args.limit if args.limit else 'ВСЕ ДОКУМЕНТЫ'}")
     logger.info(f"Формат: {args.format}")
     logger.info(f"Resume: {args.resume}")
     logger.info(f"Min score: {args.min_score}")
@@ -564,7 +564,12 @@ def main():
     all_results = []
     
     # Определяем целевое количество документов
-    target = args.limit if args.limit else total_docs
+    if args.limit:
+        target = args.limit
+        logger.info(f"🎯 Режим ограничения: будет обработано {target} документов")
+    else:
+        target = total_docs
+        logger.info(f"🎯 Режим полной обработки: будет обработано {target:,} документов")
     
     with tqdm(total=target, initial=processed, desc="Обработка") as pbar:
         for batch in reader.scan_by_id(start_id=start_id):
