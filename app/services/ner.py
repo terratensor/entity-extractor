@@ -15,18 +15,20 @@ class NERModel:
         
         logger.info(f"Загрузка модели {self.model_name}...")
         logger.info(f"Устройство: {'CUDA' if self.device >= 0 else 'CPU'}")
+        logger.info(f"Batch size: {settings.batch_size}")
         
         try:
-            # ВАЖНО: aggregation_strategy=None для получения потокенных данных
+            # ВАЖНО: используем batch_size из конфига
             self.pipeline = pipeline(
                 "ner",
                 model=self.model_name,
                 tokenizer=self.model_name,
                 device=self.device,
-                aggregation_strategy=None  # ← изменено с 'simple' на None
+                aggregation_strategy=None,
+                batch_size=settings.batch_size  # теперь настраивается!
             )
             logger.info("✅ Модель успешно загружена")
-            logger.info("📊 Режим: потокенная разметка (aggregation_strategy=None)")
+            logger.info(f"Режим: потокенная разметка (aggregation_strategy=None)")
             
             if self.device >= 0 and torch.cuda.is_available():
                 logger.info(f"GPU: {torch.cuda.get_device_name(0)}")
