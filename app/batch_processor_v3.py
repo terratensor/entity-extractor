@@ -35,6 +35,10 @@ from app.services.sliding_window import count_tokens
 import signal
 import sys
 
+# Константы
+from app.v3.constants import BATCH_SIZE, DOC_BATCH_SIZE, MAX_MATCHES, CHECKPOINT_FILE, RESULTS_DIR
+RESULTS_DIR.mkdir(exist_ok=True)
+
 # Настройка логирования
 logging.basicConfig(
     level=logging.INFO,
@@ -47,13 +51,6 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-# Константы
-BATCH_SIZE = 1000  # документов за раз из Manticore
-DOC_BATCH_SIZE = settings.document_batch_size  # сколько документов отправляем в модель за раз
-MAX_MATCHES = 100000  # опция max_matches для Manticore
-CHECKPOINT_FILE = "batch_checkpoint_v3.json"
-RESULTS_DIR = Path("batch_results_v3")
-RESULTS_DIR.mkdir(exist_ok=True)
 
 def save_results_batch(results: List[Dict], batch_num: int, format='json'):
     """Сохраняет результаты батча в файл"""
