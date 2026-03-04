@@ -36,6 +36,7 @@ from app.v3.readers import ManticoreReader
 from app.v3.checkpoint import CheckpointManager
 from app.v3.shutdown import GracefulShutdown
 from app.v3.processors import MultiGPUProcessor
+from app.v3.utils import save_results_batch, save_final_stats
 
 import signal
 import sys
@@ -55,74 +56,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 settings = get_settings()
-
-
-def save_results_batch(results: List[Dict], batch_num: int, format='json'):
-    """Сохраняет результаты батча в файл"""
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    
-    if format == 'json':
-        filename = RESULTS_DIR / f'batch_{batch_num:06d}_{timestamp}.json'
-        
-        # Упрощаем для JSON (убираем несериализуемые типы)
-        simple_results = []
-        for r in results:
-            simple_results.append({
-                'doc_id': r['doc_id'],
-                'total': r['total'],
-                'entities': {
-                    etype: [
-                        {
-                            'text': e['text'],
-                            'confidence': round(e.get('confidence', 0.5), 4),
-                            'type': e['type']
-                        } for e in entities
-                    ]
-                    for etype, entities in r['entities'].items()
-                }
-            })
-        
-        with open(filename, 'w', encoding='utf-8') as f:
-            json.dump(simple_results, f, ensure_ascii=False, indent=2)
-        
-        logger.debug(f"Батч {batch_num} сохранён: {filename}")
-        return filename
-    
-    elif format == 'parquet':
-        # Конвертируем в плоскую структуру для Parquet
-        flat_results = []
-        for r in results:
-            for etype, entities in r['entities'].items():
-                for e in entities:
-                    flat_results.append({
-                        'doc_id': r['doc_id'],
-                        'entity_type': etype,
-                        'entity_text': e['text'],
-                        'confidence': round(e.get('confidence', 0.5), 4),
-                        'doc_total': r['total']
-                    })
-        
-        if flat_results:
-            df = pd.DataFrame(flat_results)
-            filename = RESULTS_DIR / f'batch_{batch_num:06d}_{timestamp}.parquet'
-            df.to_parquet(filename, index=False)
-            logger.debug(f"Батч {batch_num} сохранён: {filename}")
-            return filename
-    
-    return None
-
-
-def save_final_stats(stats: Dict, total_docs: int):
-    """Сохраняет итоговую статистику"""
-    stats['total_docs_in_db'] = total_docs
-    stats['completion_percent'] = round(stats['processed'] / total_docs * 100, 2) if total_docs else 0
-    stats['timestamp'] = datetime.now().isoformat()
-    
-    filename = RESULTS_DIR / f'final_stats_{datetime.now().strftime("%Y%m%d_%H%M%S")}.json'
-    with open(filename, 'w', encoding='utf-8') as f:
-        json.dump(stats, f, ensure_ascii=False, indent=2)
-    
-    return filename
 
 # Упрощённая версия для быстрого старта
 def main():
@@ -219,7 +152,7 @@ def main():
                 
                 # Сохраняем каждые 100 документов
                 if len(all_results) >= 100:
-                    save_results_batch(all_results, batch_counter, format=args.format)
+                    save_results_batch(all_results, batch_counter, RESULTS_DIR, format=args.format)
                     all_results = []
                     batch_counter += 1
                     
@@ -241,14 +174,14 @@ def main():
     finally:
         # Сохраняем остаток
         if all_results:
-            save_results_batch(all_results, batch_counter, format=args.format)
+            save_results_batch(all_results, batch_counter, RESULTS_DIR, format=args.format)
             # Сохраняем финальный чекпоинт
             if 'last_id' in locals() and batch:
                 checkpoint.save(last_id, processor.stats['processed'], processor.stats)
         
         # Финальная статистика
         stats = processor.get_stats()
-        stats_file = save_final_stats(stats, total_docs)
+        stats_file = save_final_stats(stats, total_docs, RESULTS_DIR)
         
         logger.info("=" * 60)
         logger.info("📊 ИТОГОВАЯ СТАТИСТИКА v3")
