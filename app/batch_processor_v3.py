@@ -33,6 +33,8 @@ from app.services.ner_multi_gpu import ner_model_multi
 from app.services.sliding_window import count_tokens
 
 from app.v3.readers import ManticoreReader
+from app.v3.checkpoint import CheckpointManager
+from app.v3.shutdown import GracefulShutdown
 
 import signal
 import sys
@@ -458,45 +460,6 @@ class MultiGPUProcessor:
             stats['docs_per_second'] = round(self.stats['processed'] / elapsed, 2)
         return stats
 
-
-class CheckpointManager:
-    """Управление чекпоинтами для возобновления обработки"""
-    
-    def __init__(self, checkpoint_file=CHECKPOINT_FILE):
-        self.checkpoint_file = checkpoint_file
-    
-    def save(self, last_id: int, processed: int, stats: Dict):
-        """Сохраняет чекпоинт"""
-        checkpoint = {
-            'last_id': last_id,
-            'processed': processed,
-            'stats': stats,
-            'timestamp': datetime.now().isoformat()
-        }
-        with open(self.checkpoint_file, 'w', encoding='utf-8') as f:
-            json.dump(checkpoint, f, ensure_ascii=False, indent=2)
-        logger.info(f"💾 Чекпоинт сохранён: ID > {last_id}, обработано {processed}")
-    
-    def load(self) -> Optional[Dict]:
-        """Загружает последний чекпоинт"""
-        if not os.path.exists(self.checkpoint_file):
-            return None
-        try:
-            with open(self.checkpoint_file, 'r', encoding='utf-8') as f:
-                checkpoint = json.load(f)
-            logger.info(f"📂 Загружен чекпоинт: ID > {checkpoint['last_id']}, "
-                       f"обработано {checkpoint['processed']} от {checkpoint['timestamp']}")
-            return checkpoint
-        except Exception as e:
-            logger.error(f"❌ Ошибка загрузки чекпоинта: {e}")
-            return None
-    
-    def clear(self):
-        """Удаляет чекпоинт после успешного завершения"""
-        if os.path.exists(self.checkpoint_file):
-            os.remove(self.checkpoint_file)
-            logger.info("🧹 Чекпоинт удалён")
-
 # Упрощённая версия для быстрого старта
 def main():
     parser = argparse.ArgumentParser(description='Мульти-GPU пакетная обработка v3')
@@ -533,7 +496,7 @@ def main():
     shutdown = GracefulShutdown()
     shutdown.set_components(processor, reader)
     
-    checkpoint = CheckpointManager()
+    checkpoint = CheckpointManager(CHECKPOINT_FILE)
     
     # Общее количество документов
     total_docs = reader.get_total_count()
