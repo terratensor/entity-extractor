@@ -32,6 +32,9 @@ from app.config import get_settings
 from app.services.ner_multi_gpu import ner_model_multi
 from app.services.sliding_window import count_tokens
 
+import signal
+import sys
+
 # Настройка логирования
 logging.basicConfig(
     level=logging.INFO,
@@ -118,6 +121,42 @@ def save_final_stats(stats: Dict, total_docs: int):
         json.dump(stats, f, ensure_ascii=False, indent=2)
     
     return filename
+
+
+class GracefulShutdown:
+    """Обработчик сигналов для корректного завершения"""
+    
+    def __init__(self):
+        self.shutdown_flag = False
+        self.processor = None
+        self.reader = None
+        
+        # Регистрируем обработчики сигналов
+        # signal.signal(signal.SIGINT, self.signal_handler)
+        signal.signal(signal.SIGTERM, self.signal_handler)
+    
+    def signal_handler(self, signum, frame):
+        """Обработчик сигналов - только устанавливает флаг"""
+        signal_name = 'SIGINT' if signum == signal.SIGINT else 'SIGTERM'
+        logger.warning(f"\n⚠️  Получен сигнал {signal_name}, завершаем текущий батч...")
+        self.shutdown_flag = True
+    
+    def set_components(self, processor, reader):
+        """Устанавливаем компоненты для очистки"""
+        self.processor = processor
+        self.reader = reader
+    
+    def cleanup(self):
+        """Очистка при выходе - вызывается явно"""
+        if self.processor:
+            logger.info("🛑 Останавливаем процессор...")
+            self.processor.stop()
+        if self.reader:
+            logger.info("🔌 Закрываем соединение с Manticore...")
+            try:
+                self.reader.close()
+            except Exception as e:
+                logger.debug(f"Соединение уже закрыто: {e}")
 
 
 class ManticoreReader:
@@ -529,13 +568,18 @@ def main():
     logger.info(f"Min score: {args.min_score}")
     logger.info(f"Include positions: {args.include_positions}")
     
-    # Инициализация
+    # Инициализация компонентов
     reader = ManticoreReader()
     processor = MultiGPUProcessor(
         gpu_ids=gpu_ids,
         min_score=args.min_score,
         include_positions=args.include_positions
     )
+    
+    # Инициализация graceful shutdown
+    shutdown = GracefulShutdown()
+    shutdown.set_components(processor, reader)
+    
     checkpoint = CheckpointManager()
     
     # Общее количество документов
@@ -557,12 +601,6 @@ def main():
                 processor.stats['start_time'] = time.time()
             logger.info(f"🔄 Возобновление с ID > {start_id} (обработано ранее: {initial_processed})")
     
-    # Обработка
-    processed = initial_processed
-    start_time = time.time()
-    batch_counter = 0
-    all_results = []
-    
     # Определяем целевое количество документов
     if args.limit:
         target = args.limit
@@ -571,69 +609,99 @@ def main():
         target = total_docs
         logger.info(f"🎯 Режим полной обработки: будет обработано {target:,} документов")
     
-    with tqdm(total=target, initial=processed, desc="Обработка") as pbar:
-        for batch in reader.scan_by_id(start_id=start_id):
-            if processed >= target:
-                break
-            
-            # Берём только до лимита
-            need = target - processed
-            batch = batch[:need]
-            
-            # Преобразуем в формат для процессора
-            docs = [{'id': row['id'], 'text': row['content']} for row in batch]
-            
-            # Обрабатываем параллельно на всех GPU
-            results = processor.process_batch_parallel(docs)
-            all_results.extend(results)
-            
-            # Сохраняем каждые 100 документов
-            if len(all_results) >= 100:
-                save_results_batch(all_results, batch_counter, format=args.format)
-                all_results = []
-                batch_counter += 1
+    # Обработка
+    processed = initial_processed
+    start_time = time.time()
+    batch_counter = 0
+    all_results = []
+    
+    try:
+        with tqdm(total=target, initial=processed, desc="Обработка") as pbar:
+            for batch in reader.scan_by_id(start_id=start_id):
+                # Проверяем флаг завершения
+                if shutdown.shutdown_flag:
+                    logger.info("⏸️  Получен сигнал завершения, останавливаемся...")
+                    break
                 
-                # Сохраняем чекпоинт
-                last_id = batch[-1]['id']
+                if processed >= target:
+                    break
+                
+                # Берём только до лимита
+                need = target - processed
+                batch = batch[:need]
+                
+                # Преобразуем в формат для процессора
+                docs = [{'id': row['id'], 'text': row['content']} for row in batch]
+                
+                # Обрабатываем параллельно на всех GPU
+                results = processor.process_batch_parallel(docs)
+                all_results.extend(results)
+                
+                # Сохраняем каждые 100 документов
+                if len(all_results) >= 100:
+                    save_results_batch(all_results, batch_counter, format=args.format)
+                    all_results = []
+                    batch_counter += 1
+                    
+                    # Сохраняем чекпоинт
+                    last_id = batch[-1]['id']
+                    checkpoint.save(last_id, processor.stats['processed'], processor.stats)
+                
+                processed += len(batch)
+                pbar.update(len(batch))
+                pbar.set_postfix({
+                    'entities': processor.stats['entities_found'],
+                    'speed': f"{processed/(time.time()-start_time):.1f}doc/s"
+                })
+    
+    except KeyboardInterrupt:
+        logger.warning("\n⚠️  Получен Ctrl+C, сохраняем чекпоинт...")
+        # Чекпоинт сохранится ниже
+    
+    finally:
+        # Сохраняем остаток
+        if all_results:
+            save_results_batch(all_results, batch_counter, format=args.format)
+            # Сохраняем финальный чекпоинт
+            if 'last_id' in locals() and batch:
                 checkpoint.save(last_id, processor.stats['processed'], processor.stats)
-            
-            processed += len(batch)
-            pbar.update(len(batch))
-            pbar.set_postfix({
-                'entities': processor.stats['entities_found'],
-                'speed': f"{processed/(time.time()-start_time):.1f}doc/s"
-            })
-    
-    # Сохраняем остаток
-    if all_results:
-        save_results_batch(all_results, batch_counter, format=args.format)
-    
-    # Финальная статистика
-    stats = processor.get_stats()
-    stats_file = save_final_stats(stats, total_docs)
-    
-    logger.info("=" * 60)
-    logger.info("📊 ИТОГОВАЯ СТАТИСТИКА v3")
-    logger.info("=" * 60)
-    logger.info(f"Обработано документов: {stats['processed']:,}")
-    logger.info(f"Всего токенов: {stats['total_tokens']:,}")
-    logger.info(f"Всего сущностей: {stats['entities_found']:,}")
-    logger.info(f"  LOC: {stats['entities_by_type']['LOC']:,}")
-    logger.info(f"  PER: {stats['entities_by_type']['PER']:,}")
-    logger.info(f"  ORG: {stats['entities_by_type']['ORG']:,}")
-    logger.info(f"  MISC: {stats['entities_by_type']['MISC']:,}")
-    logger.info(f"Скорость: {stats['docs_per_second']:.2f} док/сек")
-    logger.info(f"Общее время: {stats['elapsed_time']:.2f} сек")
-    logger.info(f"📁 Результаты сохранены в {RESULTS_DIR}/")
-    logger.info(f"📊 Статистика: {stats_file}")
-    
-    # Очищаем чекпоинт если обработаны все документы
-    if stats['processed'] >= target:
-        checkpoint.clear()
-        logger.info("✅ Пакетная обработка v3 полностью завершена")
-    
-    processor.stop()
-    reader.close()
+        
+        # Финальная статистика
+        stats = processor.get_stats()
+        stats_file = save_final_stats(stats, total_docs)
+        
+        logger.info("=" * 60)
+        logger.info("📊 ИТОГОВАЯ СТАТИСТИКА v3")
+        logger.info("=" * 60)
+        logger.info(f"Обработано документов: {stats['processed']:,}")
+        logger.info(f"Всего токенов: {stats['total_tokens']:,}")
+        logger.info(f"Всего сущностей: {stats['entities_found']:,}")
+        logger.info(f"  LOC: {stats['entities_by_type']['LOC']:,}")
+        logger.info(f"  PER: {stats['entities_by_type']['PER']:,}")
+        logger.info(f"  ORG: {stats['entities_by_type']['ORG']:,}")
+        logger.info(f"  MISC: {stats['entities_by_type']['MISC']:,}")
+        logger.info(f"Скорость: {stats['docs_per_second']:.2f} док/сек")
+        logger.info(f"Общее время: {stats['elapsed_time']:.2f} сек")
+        logger.info(f"📁 Результаты сохранены в {RESULTS_DIR}/")
+        logger.info(f"📊 Статистика: {stats_file}")
+        
+        # Очищаем чекпоинт если обработаны все документы
+        if stats['processed'] >= target:
+            checkpoint.clear()
+            logger.info("✅ Пакетная обработка v3 полностью завершена")
+        
+        # Корректное завершение
+        processor.stop()
+        reader.close()
+        logger.info("👋 Сервис завершён")
 
+# В самом конце main(), после всего
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        logger.info("\n👋 Программа завершена пользователем")
+    except Exception as e:
+        logger.error(f"❌ Необработанная ошибка: {e}", exc_info=True)
+    finally:
+        logger.info("✅ Выход")
