@@ -32,11 +32,13 @@ from app.config import get_settings
 from app.services.ner_multi_gpu import ner_model_multi
 from app.services.sliding_window import count_tokens
 
+from app.v3.readers import ManticoreReader
+
 import signal
 import sys
 
 # Константы
-from app.v3.constants import BATCH_SIZE, DOC_BATCH_SIZE, MAX_MATCHES, CHECKPOINT_FILE, RESULTS_DIR
+from app.v3.constants import BATCH_SIZE, DOC_BATCH_SIZE, CHECKPOINT_FILE, RESULTS_DIR
 RESULTS_DIR.mkdir(exist_ok=True)
 
 # Настройка логирования
@@ -156,52 +158,6 @@ class GracefulShutdown:
                 logger.debug(f"Соединение уже закрыто: {e}")
 
 
-class ManticoreReader:
-    """Чтение документов из Manticore по ID"""
-    
-    def __init__(self, host='localhost', port=9306, table='library2026'):
-        self.conn = pymysql.connect(
-            host=host,
-            port=port,
-            user='root',
-            charset='utf8mb4',
-            cursorclass=pymysql.cursors.DictCursor
-        )
-        self.table = table
-        logger.info(f"Подключение к Manticore: {host}:{port}, таблица: {table}")
-    
-    def get_total_count(self) -> int:
-        with self.conn.cursor() as cursor:
-            cursor.execute(f"SELECT COUNT(*) as cnt FROM {self.table}")
-            result = cursor.fetchone()
-            return result['cnt'] if result else 0
-    
-    def scan_by_id(self, start_id=0, batch_size=BATCH_SIZE):
-        last_id = start_id
-        total_read = 0
-        
-        while True:
-            with self.conn.cursor() as cursor:
-                query = f"""
-                    SELECT id, content 
-                    FROM {self.table} 
-                    WHERE id > %s 
-                    ORDER BY id ASC 
-                    LIMIT %s
-                    OPTION max_matches=%s
-                """
-                cursor.execute(query, (last_id, batch_size, MAX_MATCHES))
-                rows = cursor.fetchall()
-                
-                if not rows:
-                    break
-                
-                yield rows
-                total_read += len(rows)
-                last_id = rows[-1]['id']
-    
-    def close(self):
-        self.conn.close()
 
 
 # ======================================================================
